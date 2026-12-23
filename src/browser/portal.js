@@ -47,6 +47,37 @@ async function selectRadio(page, label) {
   throw new Error(`Nao encontrei o radio button "${label}".`);
 }
 
+async function selectNoForServiceIssqn(page) {
+  const noRadio = page.locator(
+    'input[type="radio"][name="ServicoPrestado.HaExportacaoImunidadeNaoIncidencia"][value="0"]',
+  ).first();
+
+  await noRadio.waitFor({ state: "attached", timeout: 30 * 1000 });
+
+  await page.waitForFunction(() => {
+    const radio = document.querySelector(
+      'input[type="radio"][name="ServicoPrestado.HaExportacaoImunidadeNaoIncidencia"][value="0"]',
+    );
+    return radio && !radio.disabled;
+  }, null, { timeout: 30 * 1000 });
+
+  const noLabel = noRadio.locator("xpath=ancestor::label[1]");
+  await noLabel.click({ force: true });
+
+  await noRadio.evaluate((radio) => {
+    radio.checked = true;
+    radio.dispatchEvent(new Event("input", { bubbles: true }));
+    radio.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
+  const isChecked = await noRadio.isChecked();
+  if (!isChecked) {
+    throw new Error("Nao foi possivel selecionar o radio Nao.");
+  }
+
+  await page.waitForTimeout(700);
+}
+
 async function fillDate(page, date) {
   let dateInput = page.locator("#DataCompetencia").first();
 
@@ -170,6 +201,269 @@ async function fillCep(page, cep) {
   await page.waitForTimeout(500);
 }
 
+async function fillByLabelAndTab(page, patterns, value) {
+  for (const pattern of patterns) {
+    const input = page.getByLabel(pattern, { exact: false }).filter({ visible: true }).first();
+    if (await input.count()) {
+      await input.fill(value);
+      await input.dispatchEvent("input");
+      await input.dispatchEvent("change");
+      await input.press("Tab");
+      await page.waitForTimeout(700);
+      return input;
+    }
+  }
+
+  for (const selector of [
+    'input[name*="CodigoTributacao" i]',
+    'input[id*="CodigoTributacao" i]',
+    'input[name*="TributacaoNacional" i]',
+    'input[id*="TributacaoNacional" i]',
+    'input[name*="NBS" i]',
+    'input[id*="NBS" i]',
+  ]) {
+    const input = page.locator(selector).filter({ visible: true }).first();
+    if (await input.count()) {
+      await input.fill(value);
+      await input.dispatchEvent("input");
+      await input.dispatchEvent("change");
+      await input.press("Tab");
+      await page.waitForTimeout(700);
+      return input;
+    }
+  }
+
+  throw new Error(`Nao encontrei o campo ${patterns[0]}.`);
+}
+
+async function fillSelect2ByIdAndTab(page, selectId, value) {
+  const hiddenSelect = page.locator(`#${selectId}`).first();
+  if (!await hiddenSelect.count()) {
+    throw new Error(`Nao encontrei o campo Select2 "${selectId}".`);
+  }
+
+  await hiddenSelect.waitFor({ state: "attached", timeout: 30 * 1000 });
+
+  const options = await hiddenSelect.locator("option").evaluateAll((items) =>
+    items.map((option) => ({
+      value: option.value,
+      text: option.textContent?.trim() ?? "",
+    })),
+  );
+
+  const normalizedValue = value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const matchingOption = options.find((option) =>
+    option.value === value ||
+    option.text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").includes(normalizedValue),
+  );
+
+  if (matchingOption?.value) {
+    await hiddenSelect.evaluate((select, optionValue) => {
+      select.value = optionValue;
+      select.dispatchEvent(new Event("input", { bubbles: true }));
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      if (typeof window.jQuery !== "undefined") {
+        window.jQuery(select).trigger("change.select2");
+        window.jQuery(select).trigger("select2:select");
+        window.jQuery(select).trigger("chosen:updated");
+        window.jQuery(select).trigger("change");
+      }
+    }, matchingOption.value);
+    await page.waitForTimeout(700);
+    return;
+  }
+
+  let container = page.locator(`#select2-${selectId}-container`)
+    .locator("xpath=ancestor::span[contains(@class,'selection')][1]").first();
+
+  if (!await container.count()) {
+    container = hiddenSelect.locator("xpath=following-sibling::*[contains(@class,'chosen-container')][1]").first();
+  }
+
+  if (!await container.count()) {
+    container = page.locator(`#${selectId}_chosen`).first();
+  }
+
+  if (!await container.count()) {
+    container = hiddenSelect.locator("xpath=following-sibling::span[contains(@class,'select2')][1]").first();
+  }
+
+  if (!await container.count()) {
+    container = hiddenSelect.locator("xpath=following::*[contains(@class,'select2-selection')][1]").first();
+  }
+
+  if (!await container.count()) {
+    container = hiddenSelect.locator("xpath=ancestor::div[contains(@class,'form-group')][1]")
+      .locator(".select2-selection").first();
+  }
+
+  if (!await container.count()) {
+    const nbsLabel = page.getByText(/Item da NBS correspondente/i).first();
+    if (await nbsLabel.count()) {
+      container = nbsLabel.locator("xpath=following::*[contains(@class,'select2-selection')][1]").first();
+    }
+  }
+
+  if (!await container.count()) {
+    throw new Error(`Nao encontrei o componente visual do campo "${selectId}".`);
+  }
+
+  await container.click();
+  await page.waitForTimeout(300);
+
+  let searchInput = page.locator(".select2-container--open input.select2-search__field").last();
+  if (!await searchInput.count()) {
+    searchInput = page.locator('input.select2-search__field:visible').last();
+  }
+  if (!await searchInput.count()) {
+    throw new Error(`Nao encontrei a pesquisa visual do campo "${selectId}".`);
+  }
+
+  await searchInput.click();
+  await searchInput.press("Control+A");
+  await searchInput.press("Backspace");
+  await searchInput.pressSequentially(value, { delay: 35 });
+  await page.waitForTimeout(1000);
+  await searchInput.press("Tab");
+  await page.waitForTimeout(700);
+}
+
+async function selectMunicipality(page, municipality) {
+  let municipalitySelect = page.locator("#LocalPrestacao_CodigoMunicipioPrestacao").first();
+
+  if (!await municipalitySelect.count()) {
+    municipalitySelect = page.locator('select[name*="Municipio" i]').first();
+  }
+
+  if (!await municipalitySelect.count()) {
+    municipalitySelect = page.locator('select[id*="Municipio" i]').first();
+  }
+
+  if (!await municipalitySelect.count()) {
+    municipalitySelect = page.getByLabel(/Municipio/i).locator("..").locator("select").first();
+  }
+
+  if (!await municipalitySelect.count()) {
+    throw new Error("Nao encontrei o select de Municipio.");
+  }
+
+  await municipalitySelect.waitFor({ state: "attached", timeout: 30 * 1000 });
+
+  const options = await municipalitySelect.locator("option").evaluateAll((items) =>
+    items.map((option) => ({
+      value: option.value,
+      text: option.textContent?.trim() ?? "",
+    })),
+  );
+
+  const normalizedMunicipality = municipality.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const matchingOption = options.find((option) =>
+    option.text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().includes(normalizedMunicipality),
+  );
+
+  if (matchingOption?.value) {
+    await municipalitySelect.evaluate((select, value) => {
+      select.value = value;
+      select.dispatchEvent(new Event("input", { bubbles: true }));
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      if (typeof window.jQuery !== "undefined") {
+        window.jQuery(select).trigger("select2:select");
+        if (window.jQuery.fn.select2) {
+          window.jQuery(select).trigger("change.select2");
+        }
+        window.jQuery(select).trigger("change");
+      }
+    }, matchingOption.value);
+  } else {
+    const select2Container = page.locator("#select2-LocalPrestacao_CodigoMunicipioPrestacao-container")
+      .locator("xpath=ancestor::span[contains(@class,'select2-selection')][1]");
+
+    if (!await select2Container.count()) {
+      throw new Error("Nao encontrei o campo visual do municipio.");
+    }
+
+    await select2Container.click();
+    await page.waitForTimeout(300);
+
+    let searchInput = page.locator(".select2-container--open input.select2-search__field").last();
+    if (!await searchInput.count()) {
+      searchInput = page.locator('input.select2-search__field:visible').last();
+    }
+    if (!await searchInput.count()) {
+      throw new Error("Nao encontrei o campo de pesquisa do municipio.");
+    }
+
+    await searchInput.click();
+    await searchInput.press("Control+A");
+    await searchInput.press("Backspace");
+    await searchInput.pressSequentially("Itápolis", { delay: 35 });
+    await page.waitForTimeout(1200);
+    await searchInput.press("Tab");
+    await page.waitForTimeout(700);
+  }
+
+  await page.waitForTimeout(700);
+}
+
+async function fillServicePage(page, config) {
+  await page.waitForSelector("body", { timeout: 30 * 1000 });
+  await selectMunicipality(page, config.municipio);
+
+  await fillSelect2ByIdAndTab(
+    page,
+    "ServicoPrestado_CodigoTributacaoNacional",
+    config.codigoTributacaoNacional,
+  );
+
+  await selectNoForServiceIssqn(page);
+
+  await fillSelect2ByIdAndTab(
+    page,
+    "ServicoPrestado_CodigoNBS",
+    config.codigoNBS,
+  );
+
+  let description = page.locator('textarea[name*="Descricao" i]').filter({ visible: true }).first();
+  if (!await description.count()) {
+    description = page.locator('textarea[id*="Descricao" i]').filter({ visible: true }).first();
+  }
+  if (!await description.count()) {
+    description = page.getByLabel(/Descricao do Servico/i, { exact: false }).filter({ visible: true }).first();
+  }
+  if (!await description.count()) {
+    description = page.getByLabel(/Descrição do Serviço/i, { exact: false }).filter({ visible: true }).first();
+  }
+  if (!await description.count()) {
+    const descriptionLabel = page.getByText(/Descricao do Servico\/Fornecimento/i).first();
+    if (await descriptionLabel.count()) {
+      description = descriptionLabel.locator("xpath=following::textarea[1]").first();
+    }
+  }
+
+  if (!await description.count()) {
+    throw new Error("Nao encontrei o campo Descricao do Servico/Fornecimento.");
+  }
+
+  await description.fill(config.descricaoServico);
+  await description.dispatchEvent("input");
+  await description.dispatchEvent("change");
+  await description.press("Tab");
+
+  await page.waitForTimeout(700);
+
+  const advanceButton = page.getByRole("button", { name: /Avancar/i })
+    .or(page.locator('button[type="submit"]').filter({ hasText: /Avancar/i }))
+    .first();
+
+  if (!await advanceButton.count()) {
+    throw new Error("Nao encontrei o botao Avancar na aba Servico.");
+  }
+
+  await advanceButton.waitFor({ state: "visible", timeout: 30 * 1000 });
+  await advanceButton.click();
+  console.log("Aba Servico preenchida e botao Avancar acionado.");
+}
+
 export async function openPortalAndFillFirstPage(config, document) {
   const executablePath = findEdgeExecutable();
   const launchOptions = {
@@ -280,7 +574,12 @@ export async function openPortalAndFillFirstPage(config, document) {
   console.log("\nPrimeira pagina preenchida.");
   console.log(`Documento informado: ${document.slice(0, 3)}***${document.slice(-2)} (${document.length === 11 ? "CPF" : "CNPJ"})`);
   console.log(name ? `Nome carregado pelo portal: ${name}` : "Nome nao identificado automaticamente; confira o campo no navegador.");
-  console.log("A automacao parou antes da proxima aba. Revise os dados diretamente no portal.");
+  console.log("Revise os dados e clique manualmente em Avancar.");
+
+  await page.waitForURL(/\/EmissorNacional\/DPS\/Servico/, { timeout: 10 * 60 * 1000 });
+  console.log("Aba Servico carregada.");
+
+  await fillServicePage(page, config);
 
   await new Promise(() => {});
 }

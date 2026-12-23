@@ -2,6 +2,9 @@
   "cepEmitente": "14900-053",
   "municipio": "Itápolis/SP",
   "regimeTributos": "Regime de apuração dos tributos federais e municipal pelo Simples Nacional",
+  "codigoTributacaoNacional": "170901",
+  "codigoNBS": "114044400",
+  "descricaoServico": "VISTORIA DE IDENTIFICAÇÃO VEICULAR",
   "ibscbs": false,
   "papelNaEmissao": "Prestador/Fornecedor"
 }
