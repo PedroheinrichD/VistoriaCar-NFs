@@ -1,8 +1,10 @@
 import { chromium } from "playwright";
+import { confirmFirstCertificate } from "./certificate.js";
 import { parseBrazilianCurrency } from "../validation/invoice.js";
 
 const LOGIN_URL = "https://www.nfse.gov.br/EmissorNacional/Login?ReturnUrl=%2fEmissorNacional%2fDashboard";
-const DASHBOARD_URL = "https://www.nfse.gov.br/EmissorNacional/Dashboard";
+const DASHBOARD_URL_PATTERN = /\/EmissorNacional\/Dashboard/i;
+const CERTIFICATE_HOST = "certificado.nfse.gov.br";
 const PEOPLE_URL = "https://www.nfse.gov.br/EmissorNacional/DPS/Pessoas";
 
 // No portal, a aba "Valores" abre no endereco /DPS/Tributacao.
@@ -21,6 +23,38 @@ async function launchChrome() {
     }
     throw error;
   }
+}
+
+async function loginWithCertificate(page) {
+  const helper = new AbortController();
+  const dashboard = page.waitForURL(
+    (url) => url.hostname === "www.nfse.gov.br" && DASHBOARD_URL_PATTERN.test(url.pathname),
+    { timeout: 10 * 60 * 1000 },
+  );
+  // Evita rejeicao sem tratamento se o navegador fechar antes do await abaixo.
+  dashboard.catch(() => {});
+
+  console.log("\nEntrando com o certificado digital...");
+  const confirmation = confirmFirstCertificate(CERTIFICATE_HOST, helper.signal);
+
+  try {
+    await page.locator("a.img-certificado").first().click({ timeout: 30 * 1000, noWaitAfter: true });
+  } catch (error) {
+    if (page.isClosed()) throw error;
+    console.log("Nao consegui clicar em Acesso com Certificado Digital.");
+  }
+
+  confirmation.then((confirmed) => {
+    if (confirmed) console.log("Primeiro certificado selecionado.");
+    else if (!helper.signal.aborted) console.log("Selecione o certificado e conclua o login no navegador. O programa aguarda ate 10 minutos.");
+  });
+
+  try {
+    await dashboard;
+  } finally {
+    helper.abort();
+  }
+  console.log("Login concluido.");
 }
 
 async function readPortalMessages(page) {
@@ -562,14 +596,8 @@ export async function openPortalAndFillFirstPage(config, document, serviceValue)
 
   await page.goto(LOGIN_URL, { waitUntil: "domcontentloaded" });
 
-  // O certificado digital e a autenticacao nunca sao automatizados ou armazenados.
-  console.log("\nSelecione o certificado e conclua o login manualmente no navegador.");
-  console.log("O programa aguardara o dashboard por ate 10 minutos.");
-
-  await Promise.race([
-    page.waitForURL((url) => url.href.startsWith(DASHBOARD_URL), { timeout: 10 * 60 * 1000 }),
-    page.waitForURL(/\/EmissorNacional\/Dashboard/, { timeout: 10 * 60 * 1000 }),
-  ]);
+  // Usa um certificado ja instalado no Windows; nenhuma senha ou chave e lida ou armazenada.
+  await loginWithCertificate(page);
 
   const novaNfse = page.getByText(/Nova NFS-e - Emissao Completa/i).first()
     .or(page.getByText(/Nova NFS-e — Emissão Completa/i).first());
