@@ -7,6 +7,9 @@ const PEOPLE_URL = "https://www.nfse.gov.br/EmissorNacional/DPS/Pessoas";
 
 // No portal, a aba "Valores" abre no endereco /DPS/Tributacao.
 const VALUES_URL_PATTERN = /\/EmissorNacional\/DPS\/(Tributacao|Valores)/i;
+const SERVICE_URL_PATTERN = /\/EmissorNacional\/DPS\/Servico/i;
+// Tela final de revisao. O programa para aqui e nunca aciona o botao "Emitir NFS-e".
+const REVIEW_URL_PATTERN = /\/EmissorNacional\/DPS\/EmitirNFSe/i;
 
 async function launchChrome() {
   try {
@@ -18,6 +21,41 @@ async function launchChrome() {
     }
     throw error;
   }
+}
+
+async function readPortalMessages(page) {
+  const messages = await page
+    .locator(".field-validation-error, .validation-summary-errors, .alert-danger, .jconfirm-box, .modal.in, .modal.show")
+    .filter({ visible: true })
+    .allInnerTexts()
+    .catch(() => []);
+
+  return [...new Set(messages.map((message) => message.replace(/\s+/g, " ").trim()).filter(Boolean))];
+}
+
+async function advanceToNextStep(page, stepName, nextUrlPattern) {
+  // Clica uma unica vez, e somente no botao "Avancar" da aba atual.
+  const advanceButton = page.locator("button").filter({ visible: true, hasText: /^\s*Avan[çc]ar\s*$/i }).first();
+
+  try {
+    // Espera o portal terminar as consultas em andamento antes de enviar a aba.
+    await page.waitForFunction(() => {
+      const loading = document.querySelector("#modalLoading");
+      return !loading?.getClientRects().length && !(window.jQuery?.active > 0);
+    }, null, { timeout: 30 * 1000 });
+    await advanceButton.click({ timeout: 15 * 1000 });
+    await page.waitForURL(nextUrlPattern, { timeout: 30 * 1000, waitUntil: "domcontentloaded" });
+  } catch (error) {
+    if (page.isClosed()) throw error;
+
+    // Se o portal recusar, o operador corrige e avanca; o programa retoma na aba seguinte.
+    console.log(`\nO portal nao avancou da aba ${stepName}.`);
+    for (const message of await readPortalMessages(page)) console.log(`- ${message}`);
+    console.log("Corrija no navegador e clique em Avancar. O programa continua sozinho depois disso.");
+    await page.waitForURL(nextUrlPattern, { timeout: 10 * 60 * 1000, waitUntil: "domcontentloaded" });
+  }
+
+  await page.waitForLoadState("load");
 }
 
 async function findVisibleInput(page, namePatterns) {
@@ -455,7 +493,7 @@ async function fillServicePage(page, config) {
   await description.press("Tab");
 
   await page.waitForTimeout(700);
-  console.log("Aba Servico preenchida. Clique manualmente em Avancar.");
+  console.log("Aba Servico preenchida.");
 }
 
 function formatBrazilianCurrency(value) {
@@ -515,7 +553,6 @@ async function fillValuesPage(page, serviceValue) {
 
   console.log(`Valor da operacao preenchido: R$ ${formattedValue}`);
   console.log("Retencao do ISSQN selecionada como Nao.");
-  console.log("A aba Valores ficou pronta para revisao. Emissao nao foi acionada.");
 }
 
 export async function openPortalAndFillFirstPage(config, document, serviceValue) {
@@ -609,28 +646,29 @@ export async function openPortalAndFillFirstPage(config, document, serviceValue)
 
   await page.waitForTimeout(1500);
 
-  const nameInput = await findVisibleInput(page, [/Nome\/Razao Social/i, /Nome/i]);
+  // O portal busca o nome pelo documento; espera a resposta antes de avancar.
   let name = "";
-  if (nameInput) {
-    name = await nameInput.inputValue().catch(() => "");
+  for (let attempt = 0; attempt < 10 && !name; attempt += 1) {
+    if (attempt) await page.waitForTimeout(1000);
+    const nameInput = page.locator('input[name="Tomador.Nome"]').first();
+    if (await nameInput.count()) name = (await nameInput.inputValue().catch(() => "")).trim();
   }
-
 
   console.log("\nPrimeira pagina preenchida.");
   console.log(`Documento informado: ${document.slice(0, 3)}***${document.slice(-2)} (${document.length === 11 ? "CPF" : "CNPJ"})`);
   console.log(name ? `Nome carregado pelo portal: ${name}` : "Nome nao identificado automaticamente; confira o campo no navegador.");
-  // O programa nao clica em Avancar; o operador revisa os dados em cada etapa.
-  console.log("Revise os dados e clique manualmente em Avancar.");
 
-  await page.waitForURL(/\/EmissorNacional\/DPS\/Servico/, { timeout: 10 * 60 * 1000 });
+  await advanceToNextStep(page, "Pessoas", SERVICE_URL_PATTERN);
   console.log("Aba Servico carregada.");
-
   await fillServicePage(page, config);
 
-  await page.waitForURL(VALUES_URL_PATTERN, { timeout: 10 * 60 * 1000 });
+  await advanceToNextStep(page, "Servico", VALUES_URL_PATTERN);
   console.log("Aba Valores carregada.");
-
   await fillValuesPage(page, serviceValue);
+
+  await advanceToNextStep(page, "Valores", REVIEW_URL_PATTERN);
+  console.log("\nTela Emitir NFS-e aberta. A nota NAO foi emitida.");
+  console.log("Revise tomador, servico e valor. A emissao e feita somente por voce, no navegador.");
 
   // Mantem o navegador aberto para conferencia humana e nao aciona emissao.
   await new Promise(() => {});
