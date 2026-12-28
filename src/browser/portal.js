@@ -1,21 +1,23 @@
 import { chromium } from "playwright";
-import { existsSync } from "node:fs";
+import { parseBrazilianCurrency } from "../validation/invoice.js";
 
 const LOGIN_URL = "https://www.nfse.gov.br/EmissorNacional/Login?ReturnUrl=%2fEmissorNacional%2fDashboard";
 const DASHBOARD_URL = "https://www.nfse.gov.br/EmissorNacional/Dashboard";
 const PEOPLE_URL = "https://www.nfse.gov.br/EmissorNacional/DPS/Pessoas";
 
-function findEdgeExecutable() {
-  const candidates = [
-    process.env.PROGRAMFILES
-      ? `${process.env.PROGRAMFILES}\\Microsoft\\Edge\\Application\\msedge.exe`
-      : "",
-    process.env["PROGRAMFILES(X86)"]
-      ? `${process.env["PROGRAMFILES(X86)"]}\\Microsoft\\Edge\\Application\\msedge.exe`
-      : "",
-  ].filter(Boolean);
+// No portal, a aba "Valores" abre no endereco /DPS/Tributacao.
+const VALUES_URL_PATTERN = /\/EmissorNacional\/DPS\/(Tributacao|Valores)/i;
 
-  return candidates.find(existsSync);
+async function launchChrome() {
+  try {
+    // channel "chrome" usa o Google Chrome instalado no computador.
+    return await chromium.launch({ channel: "chrome", headless: false });
+  } catch (error) {
+    if (/is not found at|executable doesn't exist/i.test(error.message)) {
+      throw new Error("Google Chrome nao encontrado. Instale o Chrome e rode npm start novamente.");
+    }
+    throw error;
+  }
 }
 
 async function findVisibleInput(page, namePatterns) {
@@ -48,6 +50,7 @@ async function selectRadio(page, label) {
 }
 
 async function selectNoForServiceIssqn(page) {
+  // O campo ISSQN depende do codigo nacional e fica desabilitado ate o portal liberar as opcoes.
   const noRadio = page.locator(
     'input[type="radio"][name="ServicoPrestado.HaExportacaoImunidadeNaoIncidencia"][value="0"]',
   ).first();
@@ -163,6 +166,7 @@ async function selectRegime(page, regime) {
 }
 
 async function fillCep(page, cep) {
+  // Os detalhes do emitente aparecem em uma area recolhida apos o clique no botao correspondente.
   const candidates = [
     page.locator('input[name*="CEP" i]').filter({ visible: true }),
     page.locator('input[id*="CEP" i]').filter({ visible: true }),
@@ -237,6 +241,7 @@ async function fillByLabelAndTab(page, patterns, value) {
 }
 
 async function fillSelect2ByIdAndTab(page, selectId, value) {
+  // Alguns campos usam Select2 sobre um select oculto; os dois elementos precisam ser sincronizados.
   const hiddenSelect = page.locator(`#${selectId}`).first();
   if (!await hiddenSelect.count()) {
     throw new Error(`Nao encontrei o campo Select2 "${selectId}".`);
@@ -450,37 +455,77 @@ async function fillServicePage(page, config) {
   await description.press("Tab");
 
   await page.waitForTimeout(700);
-
-  const advanceButton = page.getByRole("button", { name: /Avancar/i })
-    .or(page.locator('button[type="submit"]').filter({ hasText: /Avancar/i }))
-    .first();
-
-  if (!await advanceButton.count()) {
-    throw new Error("Nao encontrei o botao Avancar na aba Servico.");
-  }
-
-  await advanceButton.waitFor({ state: "visible", timeout: 30 * 1000 });
-  await advanceButton.click();
-  console.log("Aba Servico preenchida e botao Avancar acionado.");
+  console.log("Aba Servico preenchida. Clique manualmente em Avancar.");
 }
 
-export async function openPortalAndFillFirstPage(config, document) {
-  const executablePath = findEdgeExecutable();
-  const launchOptions = {
-    headless: false,
-    executablePath,
-  };
+function formatBrazilianCurrency(value) {
+  return new Intl.NumberFormat("pt-BR", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(value);
+}
 
-  if (!executablePath) {
-    delete launchOptions.executablePath;
+async function selectNoForIssqnRetention(page) {
+  // "Ha retencao do ISSQN pelo Tomador ou pelo Intermediario?": 0 = Nao, 1 = Sim.
+  const noRadio = page.locator('input[type="radio"][name="ISSQN.HaRetencao"][value="0"]').first();
+  await noRadio.waitFor({ state: "attached", timeout: 30 * 1000 }).catch(() => {
+    throw new Error("Nao encontrei o radio button da retencao do ISSQN.");
+  });
+
+  if (!await noRadio.isChecked()) {
+    // O portal pode liberar a opcao somente depois que o valor e informado.
+    await page.waitForFunction(() => {
+      const radio = document.querySelector('input[type="radio"][name="ISSQN.HaRetencao"][value="0"]');
+      return radio && !radio.disabled;
+    }, null, { timeout: 30 * 1000 }).catch(() => {
+      throw new Error("O portal nao liberou a opcao de retencao do ISSQN.");
+    });
+
+    // O portal desenha o radio sobre o input; o clique no label aciona os eventos da pagina.
+    await noRadio.locator("xpath=ancestor::label[1]").click();
+    await page.waitForTimeout(500);
   }
 
-  const browser = await chromium.launch(launchOptions);
+  if (!await noRadio.isChecked()) {
+    throw new Error("Nao foi possivel marcar Nao na retencao do ISSQN.");
+  }
+}
+
+async function fillValuesPage(page, serviceValue) {
+  const valueInput = page.locator('input[name="Valores.ValorServico"]').first();
+  await valueInput.waitFor({ state: "visible", timeout: 30 * 1000 }).catch(() => {
+    throw new Error("Nao encontrei o campo Valor da operacao/servico prestado.");
+  });
+
+  const formattedValue = formatBrazilianCurrency(serviceValue);
+  await valueInput.click();
+  await valueInput.press("Control+A");
+  await valueInput.press("Backspace");
+  await valueInput.pressSequentially(formattedValue.replace(/\./g, ""), { delay: 35 });
+  await valueInput.press("Tab");
+  await page.waitForTimeout(700);
+
+  await selectNoForIssqnRetention(page);
+
+  // Confere o que ficou no campo, pois a mascara do portal pode alterar o valor digitado.
+  const shownValue = await valueInput.inputValue();
+  if (parseBrazilianCurrency(shownValue) !== serviceValue) {
+    throw new Error(`O campo de valor ficou com "${shownValue}", mas o esperado era "${formattedValue}". Corrija no navegador.`);
+  }
+
+  console.log(`Valor da operacao preenchido: R$ ${formattedValue}`);
+  console.log("Retencao do ISSQN selecionada como Nao.");
+  console.log("A aba Valores ficou pronta para revisao. Emissao nao foi acionada.");
+}
+
+export async function openPortalAndFillFirstPage(config, document, serviceValue) {
+  const browser = await launchChrome();
   const context = await browser.newContext();
   const page = await context.newPage();
 
   await page.goto(LOGIN_URL, { waitUntil: "domcontentloaded" });
 
+  // O certificado digital e a autenticacao nunca sao automatizados ou armazenados.
   console.log("\nSelecione o certificado e conclua o login manualmente no navegador.");
   console.log("O programa aguardara o dashboard por ate 10 minutos.");
 
@@ -574,6 +619,7 @@ export async function openPortalAndFillFirstPage(config, document) {
   console.log("\nPrimeira pagina preenchida.");
   console.log(`Documento informado: ${document.slice(0, 3)}***${document.slice(-2)} (${document.length === 11 ? "CPF" : "CNPJ"})`);
   console.log(name ? `Nome carregado pelo portal: ${name}` : "Nome nao identificado automaticamente; confira o campo no navegador.");
+  // O programa nao clica em Avancar; o operador revisa os dados em cada etapa.
   console.log("Revise os dados e clique manualmente em Avancar.");
 
   await page.waitForURL(/\/EmissorNacional\/DPS\/Servico/, { timeout: 10 * 60 * 1000 });
@@ -581,5 +627,11 @@ export async function openPortalAndFillFirstPage(config, document) {
 
   await fillServicePage(page, config);
 
+  await page.waitForURL(VALUES_URL_PATTERN, { timeout: 10 * 60 * 1000 });
+  console.log("Aba Valores carregada.");
+
+  await fillValuesPage(page, serviceValue);
+
+  // Mantem o navegador aberto para conferencia humana e nao aciona emissao.
   await new Promise(() => {});
 }

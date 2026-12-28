@@ -8,12 +8,12 @@ Aplicação local para preencher assistidamente a primeira página da emissão d
 
 ```powershell
 npm install
-npx playwright install
 npm start
 ```
 
-O navegador será aberto no portal. Realize o login manualmente e selecione o certificado.
+Requer o Google Chrome instalado. O Chrome será aberto no portal. Realize o login manualmente e selecione o certificado.
 O programa aguarda o dashboard e inicia o preenchimento da aba **Pessoas**.
+Depois de cada **Avançar** manual, preenche as abas **Serviço** e **Valores** (valor da operação e retenção do ISSQN = Não).
 
 O programa não:
 

@@ -1,4 +1,5 @@
 export function normalizeDocument(value) {
+  // O portal recebe somente os digitos de CPF/CNPJ.
   return String(value ?? "").replace(/\D/g, "");
 }
 
@@ -17,6 +18,7 @@ export function validateDocument(value) {
 }
 
 function validateCpf(cpf) {
+  // Rejeita CPF com todos os digitos iguais e valida os dois digitos verificadores.
   if (/^(\d)\1+$/.test(cpf)) return false;
 
   const calculateDigit = (body, factor) => {
@@ -49,4 +51,18 @@ function validateCnpj(cnpj) {
   const secondDigit = calculateDigit(cnpj.slice(0, 13), secondWeights);
 
   return firstDigit === Number(cnpj[12]) && secondDigit === Number(cnpj[13]);
+}
+
+export function parseBrazilianCurrency(value) {
+  const text = String(value ?? "").replace(/\s/g, "").replace(/^R\$/i, "");
+
+  // Ponto seguido de tres digitos separa milhares: 1200 | 1.200 | 1.200,50 | 120,5
+  if (/^(\d+|\d{1,3}(\.\d{3})+)(,\d{1,2})?$/.test(text)) {
+    return Number(text.replace(/\./g, "").replace(",", "."));
+  }
+
+  // Ponto seguido de um ou dois digitos separa centavos: 120.50
+  if (/^\d+\.\d{1,2}$/.test(text)) return Number(text);
+
+  return null;
 }
