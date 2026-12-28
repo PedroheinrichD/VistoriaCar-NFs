@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NotaFlow</title>
+<style>
+  :root { --ink: #1b2340; --soft: #59617a; --line: #cfd4e0; --navy: #2b3a87; --navy-dark: #202c69; --green: #2f7d4f; --amber: #8a5300; --red: #b3261e; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px 28px 24px; background: #fff; color: var(--ink); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  h1 { margin: 0 0 22px; font-size: 22px; font-weight: 600; }
+  label { display: block; margin-bottom: 6px; font-weight: 600; }
+  .field { margin-bottom: 18px; }
+  .box { display: flex; align-items: center; border: 1px solid #8a92a8; border-radius: 6px; }
+  .box:focus-within { outline: 2px solid var(--navy); outline-offset: 1px; }
+  .box span { padding-left: 12px; color: var(--soft); font-size: 18px; }
+  input { width: 100%; padding: 11px 12px; border: 0; outline: 0; border-radius: 6px; background: transparent; color: inherit; font: 18px "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+  .invalid .box { border-color: var(--red); }
+  .hint { min-height: 21px; margin: 4px 0 0; color: var(--red); font-size: 14px; }
+  button { width: 100%; padding: 13px; border: 0; border-radius: 6px; background: var(--navy); color: #fff; font: 600 16px "Segoe UI", system-ui, sans-serif; cursor: pointer; }
+  button:hover { background: var(--navy-dark); }
+  button:focus-visible { outline: 2px solid var(--navy); outline-offset: 2px; }
+  button:disabled, input:disabled { cursor: default; }
+  button:disabled { background: #e3e6ee; color: var(--soft); }
+  #progress { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
+  ol { margin: 0; padding: 0; list-style: none; }
+  li { display: flex; align-items: center; gap: 10px; padding: 4px 0; color: var(--soft); }
+  li::before { content: ""; box-sizing: border-box; flex: none; width: 18px; height: 18px; border: 2px solid var(--line); border-radius: 50%; font-size: 12px; line-height: 14px; text-align: center; }
+  li.current { color: var(--ink); font-weight: 600; }
+  li.current::before { border-color: var(--navy); border-width: 5px; }
+  li.complete { color: var(--ink); }
+  li.complete::before { content: "✓"; border-color: var(--green); background: var(--green); color: #fff; }
+  #message { margin: 14px 0 0; overflow-wrap: anywhere; white-space: pre-line; }
+  #message.attention { color: var(--amber); font-weight: 600; }
+  #message.error { color: var(--red); font-weight: 600; }
+  #message.done { color: var(--green); font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Nova nota de vistoria</h1>
+<form id="form" novalidate autocomplete="off">
+  <div class="field" id="document-field">
+    <label for="document">CPF ou CNPJ do tomador</label>
+    <div class="box"><input id="document" inputmode="numeric" maxlength="18" aria-describedby="document-hint" autofocus></div>
+    <p class="hint" id="document-hint" role="alert"></p>
+  </div>
+  <div class="field" id="value-field">
+    <label for="value">Valor da vistoria</label>
+    <div class="box"><span aria-hidden="true">R$</span><input id="value" inputmode="decimal" maxlength="14" placeholder="120,00" aria-describedby="value-hint"></div>
+    <p class="hint" id="value-hint" role="alert"></p>
+  </div>
+  <button id="start">Preencher nota</button>
+</form>
+<section id="progress" hidden aria-label="Andamento">
+  <ol id="steps"></ol>
+  <p id="message" role="status"></p>
+</section>
+<script>
+  const el = (id) => document.getElementById(id);
+  const inputs = { document: el("document"), value: el("value") };
+  let warnings = [];
+
+  function formatDocument(text) {
+    const d = text.replace(/\D/g, "").slice(0, 14);
+    return d.length <= 11
+      ? d.replace(/^(\d{3})(\d)/, "$1.$2").replace(/^(\d{3}\.\d{3})(\d)/, "$1.$2").replace(/^(\d{3}\.\d{3}\.\d{3})(\d)/, "$1-$2")
+      : d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{0,2})$/, "$1.$2.$3/$4-$5").replace(/-$/, "");
+  }
+
+  function setBusy(busy) {
+    for (const input of Object.values(inputs)) input.disabled = busy;
+    el("start").disabled = busy;
+    el("start").textContent = busy ? "Preenchendo…" : "Preencher nota";
+  }
+
+  function setHint(field, message) {
+    el(`${field}-hint`).textContent = message;
+    el(`${field}-field`).classList.toggle("invalid", Boolean(message));
+    inputs[field].setAttribute("aria-invalid", String(Boolean(message)));
+  }
+
+  window.showSteps = (steps) => {
+    el("steps").replaceChildren(...steps.map((name) => Object.assign(document.createElement("li"), { textContent: name })));
+  };
+
+  window.showStatus = ({ message, step, tone }) => {
+    const items = [...el("steps").children];
+    if (step) {
+      const current = items.findIndex((item) => item.textContent === step);
+      items.forEach((item, index) => {
+        item.className = index < current || tone === "done" ? "complete" : index === current ? "current" : "";
+      });
+    }
+    // Avisos ao operador se acumulam ate a proxima mensagem de andamento.
+    warnings = tone === "attention" ? [...warnings, message.trim()] : [];
+    el("message").className = tone;
+    el("message").textContent = warnings.length ? warnings.join("\n") : message.trim();
+
+    if (tone === "done" || tone === "error") {
+      setBusy(false);
+      if (tone === "done") {
+        inputs.document.value = "";
+        inputs.value.value = "";
+        inputs.document.focus();
+      }
+    }
+  };
+
+  inputs.document.addEventListener("input", () => {
+    if (inputs.document.selectionStart === inputs.document.value.length) {
+      inputs.document.value = formatDocument(inputs.document.value);
+    }
+    setHint("document", "");
+  });
+  inputs.value.addEventListener("input", () => setHint("value", ""));
+
+  el("form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    const result = await window.notaflowStart({ document: inputs.document.value, value: inputs.value.value });
+    if (result.ok) {
+      el("progress").hidden = false;
+      return;
+    }
+    setBusy(false);
+    if (result.field) {
+      setHint(result.field, result.message);
+      inputs[result.field].focus();
+    }
+  });
+</script>
+</body>
+</html>

@@ -2,11 +2,11 @@
   "name": "notaflow",
   "version": "0.1.0",
   "private": true,
-  "description": "Automacao assistida do preenchimento da primeira pagina da NFS-e.",
+  "description": "Preenchimento assistido da NFS-e, com painel local.",
   "type": "module",
   "scripts": {
     "start": "node src/index.js",
-    "check": "node --check src/index.js && node --check src/browser/portal.js && node --check src/browser/certificate.js && node --check src/prompts/collect-data.js && node --check src/validation/invoice.js"
+    "check": "node --check src/index.js && node --check src/status.js && node --check src/browser/chrome.js && node --check src/browser/portal.js && node --check src/browser/certificate.js && node --check src/panel/panel.js && node --check src/validation/invoice.js"
   },
   "dependencies": {
     "playwright": "^1.57.0"
